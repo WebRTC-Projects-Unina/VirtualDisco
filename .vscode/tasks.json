@@ -1,0 +1,82 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "React build",
+      "type": "shell",
+      "command": "npm install && npm run build",
+      "options": {
+        "cwd": "${workspaceFolder}/frontend"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "NodeJS backend",
+      "type": "shell",
+      "command": "node",
+      // "args": ["server.js"],
+      "args": ["dev-runner.js"],
+      "options": {
+        "cwd": "${workspaceFolder}/backend"
+      },
+      "dependsOn": ["React build"], // compila il frontend prima di avviare il backend
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Start Full App",
+      "dependsOn": [
+        "NodeJS backend"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "React fast build",
+      "type": "shell",
+      "command": "npm run build",
+      "options": {
+        "cwd": "${workspaceFolder}/frontend"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "NodeJS backend fast",
+      "type": "shell",
+      "command": "node",
+      "args": ["dev-runner.js"],
+      "options": {
+        "cwd": "${workspaceFolder}/backend"
+      },
+      "dependsOn": ["React fast build"],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Fast Start Full App",
+      "dependsOn": [
+        "NodeJS backend fast"
+      ],
+      "problemMatcher": []
+    }
+  ]
+}

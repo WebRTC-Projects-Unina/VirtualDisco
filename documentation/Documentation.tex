@@ -1,0 +1,1282 @@
+\section{Virtual Disco}\label{virtual-disco}
+
+\subsection{Introduzione}\label{introduzione}
+
+\subsubsection{Contesto e obiettivo}\label{contesto-e-obiettivo}
+
+Virtual Disco è un'applicazione web \textbf{single-page} (SPA) che mette
+in comunicazione più utenti per ascoltare musica insieme in tempo reale.
+
+Non si tratta di un'app Progressive, bensì è una \textbf{Responsive Web
+App}, in quanto l'utilizzo principale è stato pensato per PC. Tuttavia,
+è possibile accedervi anche da dispositivi mobili grazie a opportune
+\emph{media queries}, nel foglio di stile \texttt{style.css}, che
+riformattano sezioni altrimenti darebbero problemi di visualizzazione su
+schermi piccoli.
+
+Le funzionalità principali di Virtual Disco sono:
+
+\begin{itemize}
+\tightlist
+\item
+  Registrazione e login di utenti.
+\item
+  Autenticazione stateless di utenti loggati tramite JWT (JSON Web
+  Token), inviato al server mediante cookie.
+\item
+  Creazione e accesso a \emph{jam} (stanze condivise) con passkey e
+  ruolo host/guest.
+\item
+  Condivisione e gestione di una coda di brani (aggiunta, rimozione,
+  reorder, loop mode).
+\item
+  Riproduzione audio sincronizzata tra i partecipanti alla jam.
+\item
+  Chat persistente tra utenti di una jam.
+\item
+  Voiceover (DJ/Speaker mode) in real-time.
+\end{itemize}
+
+\subsubsection{Casi d'uso}\label{casi-duso}
+
+Il sistema può trovarsi in vari stati, a seconda dell'utente che vi
+accede:
+
+\begin{itemize}
+\tightlist
+\item
+  \textbf{Utente anonimo}: visualizza l'onboarding, può registrarsi o
+  loggarsi.
+\item
+  \textbf{Utente autenticato}: può creare una jam (diventandone host), o
+  entrare in una jam esistente come guest.
+\end{itemize}
+
+Più nel dettaglio, i permessi dell'utente in una \emph{jam session}
+sono:
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}lcc@{}}
+\toprule\noalign{}
+Permessi & Guest & Host \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Ascoltare brani & ✅ & ✅ \\
+Inserire brani in coda & ✅ & ✅ \\
+Partecipare alla chat & ✅ & ✅ \\
+Promuovere utenti & ❌ & ✅ \\
+Rimuovere utenti & ❌ & ✅ \\
+Terminare la sessione & ❌ & ✅ \\
+Voiceover (DJ/Speaker) & ❌ & ✅ \\
+\end{longtable}
+}
+
+Dunque, il creatore della jam è un host, e può promuovere altri host
+durante il lifecycle della jam stessa, o terminare la sessione. Il guest
+è partecipe, invece, dell'aspetto audio.
+
+\subsubsection{Vincoli e scelte di
+progetto}\label{vincoli-e-scelte-di-progetto}
+
+L'architettura è pensata per test locale: il server è HTTP (non HTTPS).
+Non vi sono, dunque, certificati né un dominio ufficiale.
+
+La tecnologia JWT ha permesso di gestire l'autenticazione in modalità
+stateless mediante token firmati, inviati dal client al server a ogni
+richiesta e verificabili senza la necessità di mantenere sessioni lato
+server. Il token viene memorizzato all'interno di un \emph{cookie}.
+Questo approccio consente di evitare l'esecuzione di query al database a
+ogni accesso e di mantenere l'utente autenticato per una finestra
+temporale considerata accettabile in termini di usabilità.
+
+Il JWT dell'utente, infatti, ha una scadenza fissata a 7 giorni,
+ritenuta una finestra temporale adeguata nel contesto analizzato, poiché
+non emergono particolari criticità dal punto di vista della sicurezza.
+
+La sincronizzazione audio tra utenti è basata sull'utilizzo di verifica
+del minutaggio della traccia mediante \emph{timestamp}, e su un sistema
+lato server che fornisce progressivamente le pending actions.
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsection{Architettura del sistema}\label{architettura-del-sistema}
+
+\subsubsection{Panoramica componenti}\label{panoramica-componenti}
+
+\paragraph{Frontend}\label{frontend}
+
+La Responsive SPA è stata realizzata con \textbf{ReactJS}, tecnologia
+che consente l'aggiornamento dinamico della pagina senza ricaricarne
+l'intero contenuto.
+
+Ciò è reso possibile in due modi:
+
+\begin{itemize}
+\tightlist
+\item
+  utilizzando un \textbf{Virtual DOM}, ovvero una rappresentazione del
+  DOM che viene periodicamente confrontata con le versioni precedenti
+  tramite un algoritmo di diffing, permettendo il rilevamento delle
+  modifiche generate da stati e hook;
+\item
+  formattando in JSX (Java Script XML), come \texttt{return} di metodi,
+  dei \textbf{componenti} riutilizzabili e modificabili mediante le
+  classiche logiche di coding (come l'if-else).
+\end{itemize}
+
+Le componenti principali si trovano in
+\texttt{../frontend/src/components/}.
+
+\paragraph{Backend}\label{backend}
+
+Il server è realizzato con \textbf{Node.js} + \textbf{Express} per REST
+API (\texttt{backend/server.js}), e Socket.IO per il real-time
+(\texttt{backend/utils/serverSocketUtils.js}).
+
+Node.js consente, tramite un server scritto in JavaScript, l'uso delle
+risorse di sistema per l'esecuzione dei compiti principali. Difatti,
+Node.js si basa su un'architettura \emph{single-threaded} guidata da un
+\textbf{event loop}: il thread principale non esegue direttamente le
+operazioni costose o bloccanti (come I/O su file, richieste di rete,
+accesso al database), ma le delega al sistema operativo o a un thread
+pool interno.
+
+Express, invece, è servito alla creazione delle routes, per istanziare
+richieste di tipo GET e POST tra client e server. Il server accoglie
+richieste dal client ed effettua le operazioni più sensibili, come
+l'accesso al database e la verifica di password, restituendo uno
+\emph{status code} per segnalare l'esito dell'operazione. Le route sono
+gestite in modo \emph{asincrono}, quindi il server può ricevere più
+richieste senza bloccare l'esecuzione del codice. Sul client, queste
+richieste asincrone vengono effettuate tramite AJAX, usando la funzione
+\texttt{fetch}, che permette di inviare e ricevere dati senza ricaricare
+la pagina e di gestire comodamente le risposte non appena il server le
+restituisce.
+
+Socket.IO gestisce, infine, la componente di chat e di creazione di
+sessioni con rispettivi ruoli per i membri. Il sistema gestisce
+automaticamente fallback long-polling (una simulazione di una socket).
+Il client implementa una coda locale di eventi che \emph{bufferizza}
+azioni critiche (es. invio messaggi, aggiunta/rimozione/riordino della
+coda); al \texttt{connect} il client chiama
+\texttt{flushPendingActions()} per ri-inviare gli eventi in ordine e
+risolvere o rigettare le promesse tramite gli ack del server,
+migliorando robustezza e sincronizzazione lato client-server.
+
+\paragraph{Database}\label{database}
+
+Come database per la persistenza dei dati, è stato scelto
+\textbf{MySQL}, con un opportuno wrapper di metodi CRUD (\emph{Create,
+Read, Update, Delete}) contenuti in \texttt{backend/db/index.js}.
+
+Lo schema relazionale del database è la seguente:
+
+\begin{figure}
+\centering
+\pandocbounded{\includegraphics[keepaspectratio,alt={DB Schema}]{img/db-schema.png}}
+\caption{DB Schema}
+\end{figure}
+
+\subparagraph{Entità (Tabelle)}\label{entituxe0-tabelle}
+
+\begin{itemize}
+\tightlist
+\item
+  \texttt{users}: Rappresenta gli utenti iscritti alla piattaforma.
+  Contiene i dati anagrafici e di login (email, password, username). La
+  password è criptata mediante hashing + salt integrato nella stringa.
+\item
+  \texttt{jams}: Rappresenta la ``Jam'' vera e propria. Contiene i dati
+  della stanza (nome, chiavi di accesso, orari di inizio/fine).
+\item
+  \texttt{jam\_sessions}: Questa è una tabella associativa. Serve a
+  registrare chi sta partecipando a quale jam, il ruolo che ricopre e
+  quando è entrato/uscito.
+\item
+  \texttt{messages}: Contiene i messaggi di chat scambiati. Ogni
+  messaggio deve sapere chi l'ha scritto e dove (in quale jam) è stato
+  scritto.
+\end{itemize}
+
+\subparagraph{Relazioni}\label{relazioni}
+
+Qui vediamo come interagiscono le tabelle. Nello schema ci sono tre
+dinamiche principali:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  Relazione \textbf{Utenti - Jams} (Uno-a-Molti): un singolo utente può
+  creare o partecipare a più jam; tuttavia, all'interno di ogni istanza
+  di jam è sempre presente un unico identificativo dell'utente,
+  opportunamente aggiornato in caso di variazioni, come il cambio di
+  ruolo durante lo svolgimento della jam. Dunque, le jams raccolgono lo
+  \emph{stato} degli utenti per ogni singola sessione creata.
+\item
+  Relazione \textbf{Utente - Jam Sessions} (Molti-a-Molti): questa
+  relazione non è diretta, ma passa attraverso la tabella intermedia
+  jam\_sessions. Un utente può partecipare a molte jams (quindi avrà più
+  righe nella tabella jam\_sessions con il suo ID); una jam può avere
+  molti partecipanti (quindi avrà più righe nella tabella jam\_sessions
+  con il suo ID). La tabella jam\_sessions risolve questa relazione
+  complessa collegando un user\_id a un jam\_id specifico.
+\item
+  Relazione \textbf{Utenti - Messaggi} (Uno-a-Molti): un utente può
+  scrivere infiniti messaggi, ma un singolo messaggio appartiene a un
+  solo autore (user\_id).
+\item
+  Relazione \textbf{Jams - Messaggi} (Uno-a-Molti): una jam contiene
+  potenzialmente infiniti messaggi, ma un singolo messaggio appartiene a
+  una sola jam specifica (jam\_id).
+\end{enumerate}
+
+\paragraph{Storage file}\label{storage-file}
+
+Un filesystem (struttura del disco del dispositivo) lato server è
+utilizzato in \texttt{backend/uploads/*} per audio, copertine, immagini
+profilo. Node.js, mediante il modulo \texttt{fs}, permette di creare,
+cancellare o spostare files e cartelle.
+
+Nel progetto è stato utilizzato anche Multer, un middleware per gestire
+multipart/form-data: parsifica upload, salva file su disco/in memoria,
+fornisce req.file(s), applica a priori limiti di dimensione e filtri ai
+files ricevuti per motivi di sicurezza o di sistema (es. files di
+massimo 2MB).
+
+Il multipart è uno schema che divide il corpo di una richiesta/risposta
+MIME (Multipurpose Internet Mail Extensions) in più ``parti'' separate
+da un boundary. Ciò permette di inviare dati binari insieme a campi
+testuali senza doverli codificare o inserire in JSON.
+
+\texttt{\textless{}input\ type="file"\textgreater{}} è la funzionalità
+HTML predefinita lato client per il caricamento della risorsa, ma per
+finalizzare e formattare la richiesta servirebbe inviare il file così
+com'è stato ricevuto. Invece, nel sistema, si utilizza una classe
+\texttt{FormData}, che consente di inviare tutto (compresi i media, come
+la foto profilo dell'utente) in formato binario e soprattutto in
+un'unica richiesta POST.
+
+Il server non potrebbe leggere multipart senza una libreria di supporto,
+quindi è stato scelto di utilizzare \texttt{multer} per servire gli
+upload. Il controllo sui files prima della scrittura in filesystem è
+inoltre utile per inserire solo ciò che si desidera sulla macchina
+server.
+
+\paragraph{Autenticazione}\label{autenticazione}
+
+In \texttt{backend/utils/cookieUtils.js} è stata inserita la logica
+relativa all'autenticazione lato server basata su token e cookie. In
+particolare, il modulo si occupa della generazione e verifica dei token
+JWT, dell'impostazione, rimozione ed estrazione del cookie di
+autenticazione, e fornisce due middleware per proteggere le route (uno
+che richiede l'autenticazione e uno che la accetta in modo opzionale).
+
+Il modulo gestisce inoltre le impostazioni di sicurezza e scadenza dei
+token e offre metodi per pulire i cookie non più validi.
+
+\paragraph{Sicurezza}\label{sicurezza}
+
+In \texttt{backend/utils/cryptoUtils.js} è stata inserita la logica
+relativa all'hashing e salting delle password lato server.
+
+Il modulo offre metodi, utilizzati direttamente dal server, per hashare
+le password e utilizzare il salting per complicare la sequenza di
+caratteri ``indovinabili'' da utenti malintenzionati e hacker.
+
+\paragraph{Voice / VoiceOver (Janus)}\label{voice-voiceover-janus}
+
+È presente infine un'integrazione per la funzionalità ``voice-over''
+(parlare sopra la musica) basata su Janus Gateway.
+
+Janus è un server WebRTC separato al sistema Virtual Disco, che si
+esegue tipicamente su una macchina o in un container. Fornisce
+signalling e instradamento dei flussi multimediali tramite plugin (es.
+audiobridge, videoroom, etc.). Nel caso in analisi, è stato utilizzato
+proprio il plugin audiobridge.
+
+Janus espone API di controllo via HTTP o WebSocket e gestisce sessioni,
+handle/plugin, ICE, SDP (offer/answer) e i flussi RTP (Real Time
+Protocol) tra client e rete. In Virtual Disco viene utilizzata una
+connessione al server HTTP su WSL (Windows Subsystem for Linux).
+
+Dunque, lato frontend, Janus è solo un endpoint: difatti, il browser
+negozia WebRTC mediante SDP (Session Description Protocol) con il server
+Janus prima di restituire la risposta.
+
+\subsubsection{User Flow}\label{user-flow}
+
+\paragraph{Home / Onboarding}\label{home-onboarding}
+
+\begin{quote}
+Stato: utente anonimo, prima visita.
+\end{quote}
+
+\begin{itemize}
+\tightlist
+\item
+  L'utente accede al sito.
+\item
+  Il server restituisce sempre \texttt{index.html}, e React Router
+  decide la vista (Home, Login o Registrazione).
+\end{itemize}
+
+\paragraph{Registrazione}\label{registrazione}
+
+\begin{quote}
+Stato: utente anonimo, creazione di un account per futura
+identificazione.
+\end{quote}
+
+\begin{itemize}
+\tightlist
+\item
+  L'utente compila il form, il client effettua validazioni e segnala
+  eventuali errori.
+\item
+  Opzionalmente, l'utente può effettuare un file upload per immagine
+  profilo. Il file viene aggiunto al \texttt{FormData}, che viene
+  inviato sulla route \texttt{/api/upload-image}, specifica per
+  l'elaborazione e salvataggio dell'immagine e dei suoi metadati. Il
+  file immagine è servito da \texttt{multer}.
+\item
+  Il server riceve una richiesta di tipo POST sulla route
+  \texttt{/api/register}, contenente l'intero form (ed eventualmente,
+  anche il nome del file dell'immagine processata nella route
+  precedente).
+\item
+  Il server formatta correttamente i dati: l'username e l'e-mail
+  dell'utente verranno salvati in \emph{lowercase}, mentre nome e
+  cognome verranno capitalizzati.
+\item
+  L'utente viene salvato nel database, e la password viene criptata
+  mediante \texttt{bcrypt}, che effettua hashing + aggiunta di un
+  \emph{salt} di N caratteri in un'unica stringa.
+\end{itemize}
+
+\emph{Nota}: ovviamente hashing e salt non risolvono il problema della
+comunicazione sicura, possibile solo con HTTPS. Tuttavia, mantenendo
+\emph{server-side} la logica di crittografia con hashing, si riduce il
+possibile fenomeno di \emph{pass-the-hash}, attraverso il quale
+malintenzionati possono accedere alla funzione di hashing e/o alla
+stringa già criptata, ottenendo di fatto la password per accedere.
+
+\paragraph{Login}\label{login}
+
+\begin{quote}
+Stato: utente anonimo, prova ad autenticarsi nel sistema.
+\end{quote}
+
+\begin{itemize}
+\tightlist
+\item
+  L'utente compila il form, inserendo a suo piacimento username o
+  e-mail, il client effettua validazioni e segnala eventuali errori.
+\item
+  Il server riceve una richiesta di tipo POST sulla route
+  \texttt{/api/login}, e verifica con regex se è arrivato un username o
+  un indirizzo e-mail.
+\item
+  Il server verifica la password con \texttt{bcrypt} e genera un JWT via
+  \texttt{cookieUtils.generateToken()}, salva il token nel DB e imposta
+  il cookie con \texttt{cookieUtils.setAuthCookie(res,\ token)}.
+\end{itemize}
+
+\paragraph{Logout}\label{logout}
+
+\begin{quote}
+Stato: utente autenticato, da qualsiasi schermata può uscire dal
+sistema.
+\end{quote}
+
+\begin{itemize}
+\tightlist
+\item
+  L'utente clicca su ``Logout'', dopo aver cliccato sulla sua foto nella
+  navbar.
+\item
+  Il server riceve una richiesta di tipo POST sulla route
+  \texttt{/api/logout}.
+\item
+  Il server rimuove il token dal DB e cancella il cookie.
+\end{itemize}
+
+\paragraph{Dashboard}\label{dashboard}
+
+\begin{quote}
+Stato: utente autenticato, possibilità di creare o accedere a una jam.
+\end{quote}
+
+\begin{itemize}
+\tightlist
+\item
+  L'utente autenticato viene portato sulla Dashboard e vede due card:
+  ``Crea Jam'' e ``Accedi a Jam''.
+\item
+  L'utente compila Nome Jam e Passkey; il client esegue validazioni
+  locali (immediate al submit; dinamiche solo in create).
+\item
+  Se necessario (creazione di una nuova jam), viene inizializzato il
+  socket per avviare la comunicazione via WebSocket.
+\item
+  Viene restituita la jam richiesta.
+\end{itemize}
+
+\paragraph{Jam}\label{jam}
+
+\begin{quote}
+Stato: utente autenticato, sarà un host o un guest della jam.
+\end{quote}
+
+\begin{itemize}
+\tightlist
+\item
+  L'utente può interagire con questi componenti in base al suo ruolo
+  (host/guest).
+\item
+  Il server calcola il \texttt{currentTime} basato sul timestamp di
+  inizio della riproduzione della traccia, e il playback dello stato
+  (\texttt{playing}/\texttt{paused}), e lo invia al client per
+  posizionare il player.
+\item
+  Il server conserva lo stato logico della jam (queue, currentTrack,
+  playback) e invia eventi per mantenere sincronizzati i client.
+\end{itemize}
+
+\emph{Nota}: La schermata \texttt{Jam} agisce da controller, coordinando
+\texttt{Player}, \texttt{Queue}, \texttt{Chat}, \texttt{VoiceOver} e la
+lista utenti \texttt{Users}.
+
+\paragraph{Chat}\label{chat}
+
+\begin{quote}
+Stato: utente autenticato, può inviare e ricevere messaggi in tempo
+reale.
+\end{quote}
+
+\begin{itemize}
+\tightlist
+\item
+  L'utente digita un messaggio e clicca ``Invia''.
+\item
+  Il client invia un evento socket al server.
+\item
+  Il server persiste il messaggio in DB e ritrasmette il messaggio a
+  tutti i partecipanti della jam.
+\end{itemize}
+
+\paragraph{Player}\label{player}
+
+\begin{quote}
+Stato: utente autenticato, può ascoltare musica in sincronia con gli
+altri.
+\end{quote}
+
+\begin{itemize}
+\tightlist
+\item
+  L'utente può avviare o pausare la riproduzione.
+\item
+  Il client invia lun evento socket al server.
+\item
+  Il server aggiorna lo stato di playback e ritrasmette l'evento a tutti
+  i partecipanti della jam.
+\end{itemize}
+
+\paragraph{Queue}\label{queue}
+
+\begin{quote}
+Stato: utente autenticato, può gestire la coda dei brani.
+\end{quote}
+
+\begin{itemize}
+\tightlist
+\item
+  L'utente può aggiungere, rimuovere o riordinare brani nella coda
+\item
+  Il client invia un evento socket al server in base alla richiesta
+  effettuata.
+\item
+  Il server aggiorna lo stato della coda e ritrasmette l'evento a tutti
+  i partecipanti della jam.
+\end{itemize}
+
+\#\#\#\# VoiceOver
+
+\begin{quote}
+Stato: utente host, può parlare sopra la musica in riproduzione.
+\end{quote}
+
+\begin{itemize}
+\tightlist
+\item
+  L'host clicca sul pulsante microfono per attivare/disattivare il
+  voice-over.
+\item
+  Il componente \texttt{VoiceOver} crea una sessione Janus e si connette
+  al plugin \texttt{audiobridge} in modalità mutata (muted) per
+  stabilire la connessione WebRTC.
+\item
+  Quando l'host decide di parlare, il componente invia una richiesta
+  \texttt{configure} al plugin per togliere il \texttt{muted}
+  server-side, permettendo la trasmissione dell'audio.
+\end{itemize}
+
+\emph{Nota}: la funzionalità di voice-over è integrata tramite il
+componente \texttt{VoiceOver} che si monta pigramente (lazy) solo quando
+l'host desidera intervenire, evitando di inizializzare Janus per tutti i
+partecipanti.
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsubsection{Diagramma di attività}\label{diagramma-di-attivituxe0}
+
+\begin{figure}
+\centering
+\pandocbounded{\includegraphics[keepaspectratio,alt={Diagramma attività}]{img/jam-pipeline.png}}
+\caption{Diagramma attività}
+\end{figure}
+
+\subsection{Implementazione}\label{implementazione}
+
+\subsubsection{Componenti ReactJS}\label{componenti-reactjs}
+
+Le componenti principali del frontend, sviluppate con ReactJS, sono:
+
+\begin{itemize}
+\tightlist
+\item
+  \href{../frontend/src/components/Onboarding.js}{Onboarding.js}:
+  schermata iniziale per utenti anonimi, con opzioni di login e
+  registrazione.
+\item
+  \href{../frontend/src/components/Navbar.js}{Navbar.js}: barra di
+  navigazione con opzioni utente in base allo stato di autenticazione.
+\item
+  \href{../frontend/src/components/Footer.js}{Footer.js}: footer della
+  pagina con informazioni legali e link utili.
+\item
+  \href{../frontend/src/components/Register.js}{Register.js}: form di
+  registrazione per nuovi utenti.
+\item
+  \href{../frontend/src/components/Login.js}{Login.js}: form di login
+  per utenti esistenti.
+\item
+  \href{../frontend/src/components/FormWrapper.js}{FormWrapper.js}:
+  componente di layout per i form di login e registrazione.
+\item
+  \href{../frontend/src/components/Dashboard.js}{Dashboard.js}:
+  schermata principale per utenti autenticati, con opzioni per creare o
+  accedere a una jam.
+\item
+  \href{../frontend/src/components/Jam.js}{Jam.js}: componente
+  principale della jam, che coordina Player, Queue, Chat, Users e
+  VoiceOver.
+\item
+  \href{../frontend/src/components/Player.js}{Player.js}: gestione della
+  riproduzione audio sincronizzata.
+\item
+  \href{../frontend/src/components/Queue.js}{Queue.js}: gestione della
+  coda dei brani.
+\item
+  \href{../frontend/src/components/Chat.js}{Chat.js}: gestione della
+  chat in tempo reale.
+\item
+  \href{../frontend/src/components/Users.js}{Users.js}: visualizzazione
+  e gestione della lista utenti.
+\item
+  \href{../frontend/src/components/VoiceOver.js}{VoiceOver.js}: gestione
+  della funzionalità voice-over per l'host.
+\end{itemize}
+
+L'applicazione viene montata in
+\href{../frontend/src/index.js}{index.js}, che renderizza il componente
+\textbf{App} all'interno del DOM, cercando il div con id \texttt{root} e
+montando lì il componente. Dunque, App è il componente root che gestisce
+il routing e lo stato globale dell'applicazione.
+
+\href{../frontend/src/index.js}{index.js} utilizza React Router per
+gestire la navigazione tra le diverse schermate (Onboarding, Login,
+Register, Dashboard, Jam) in base allo stato di autenticazione
+dell'utente. Per farlo, formatta un elemento per ogni schermata,
+associando il percorso URL (\texttt{path} prop) al componente
+corrispondente.
+
+Le componenti sono organizzate in modo \textbf{modulare}, permettendo
+una facile manutenzione e riutilizzo del codice. Ogni componente
+gestisce il proprio stato e le proprie props, interagendo con gli altri
+componenti tramite callback e context quando necessario.
+
+Grazie agli \textbf{hooks}, le componenti possono gestire stati locali,
+effetti collaterali e riferimenti in modo semplice e intuitivo,
+migliorando la leggibilità e la manutenibilità del codice. Gli stati
+possono essere utilizzati per operazioni semplici, come la validazione
+dei form, o per gestire stati più complessi, come la sincronizzazione
+della riproduzione audio tra i partecipanti della jam. La tecnologia
+sfruttata consente, ad ogni modo, di mantenere un'interfaccia utente
+reattiva e dinamica, migliorando l'esperienza complessiva dell'utente.
+
+\subsubsection{REST API}\label{rest-api}
+
+Per \textbf{REST API} s'intende un'architettura di comunicazione tra
+client e server basata su risorse identificate da URL e operazioni
+standard HTTP (GET, POST, PUT, DELETE). Nel caso in analisi, mediante
+Express, sono state implementate le seguenti route:
+
+\begin{itemize}
+\tightlist
+\item
+  \texttt{POST\ /api/register}: registra un nuovo utente.
+\item
+  \texttt{POST\ /api/login}: autentica un utente esistente.
+\item
+  \texttt{POST\ /api/logout}: disconnette l'utente corrente.
+\item
+  \texttt{POST\ /api/upload-image}: gestisce l'upload di immagini
+  (profilo, copertine).
+\item
+  \texttt{POST\ /api/create-jam}: crea una nuova jam.
+\item
+  \texttt{POST\ /api/join-jam}: permette a un utente di entrare in una
+  jam esistente.
+\item
+  \texttt{GET\ /api/jam/:jamId}: recupera i dettagli di una jam
+  specifica.
+\item
+  \texttt{GET\ /api/user}: recupera i dettagli dell'utente autenticato.
+\end{itemize}
+
+Le richieste POST vengono utilizzate quando il client deve inviare dati
+al server, come nel caso della registrazione, login, creazione di una
+jam o upload di immagini. Le richieste GET, invece, sono utilizzate per
+recuperare dati dal server, come i dettagli di una jam o dell'utente
+autenticato.
+
+\subsubsection{Login (frontend → backend)}\label{login-frontend-backend}
+
+\paragraph{Richiesta di login (client)}\label{richiesta-di-login-client}
+
+La richiesta di login è gestita nel file
+\href{../frontend/src/components/Login.js}{Login.js} come segue,
+mediante una richiesta AJAX con \texttt{fetch}:
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [../frontend/src/components/Login.js](../frontend/src/components/Login.js\#L72{-}L110)}
+\KeywordTok{const}\NormalTok{ response }\OperatorTok{=} \ControlFlowTok{await} \FunctionTok{fetch}\NormalTok{(}\StringTok{"/api/login"}\OperatorTok{,}\NormalTok{ \{}
+  \DataTypeTok{method}\OperatorTok{:} \StringTok{"POST"}\OperatorTok{,}
+  \DataTypeTok{headers}\OperatorTok{:}\NormalTok{ \{ }\StringTok{"Content{-}Type"}\OperatorTok{:} \StringTok{"application/json"}\NormalTok{ \}}\OperatorTok{,}
+  \DataTypeTok{body}\OperatorTok{:} \BuiltInTok{JSON}\OperatorTok{.}\FunctionTok{stringify}\NormalTok{(payload)}
+\NormalTok{\})}\OperatorTok{;}
+\KeywordTok{const}\NormalTok{ data }\OperatorTok{=} \ControlFlowTok{await}\NormalTok{ response}\OperatorTok{.}\FunctionTok{json}\NormalTok{()}\OperatorTok{;}
+
+\ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{response}\OperatorTok{.}\AttributeTok{ok}\NormalTok{) \{}
+  \CommentTok{// gestisce errori restituiti dal server (400/401/500)}
+  \FunctionTok{setServerError}\NormalTok{(data}\OperatorTok{.}\AttributeTok{error} \OperatorTok{||} \VerbatimStringTok{\textasciigrave{}Errore HTTP: }\SpecialCharTok{$\{}\NormalTok{response}\OperatorTok{.}\AttributeTok{status}\SpecialCharTok{\}}\VerbatimStringTok{\textasciigrave{}}\NormalTok{)}\OperatorTok{;}
+  \ControlFlowTok{return}\NormalTok{ \{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{false}\OperatorTok{,} \DataTypeTok{error}\OperatorTok{:}\NormalTok{ data}\OperatorTok{.}\AttributeTok{error}\NormalTok{ \}}\OperatorTok{;}
+\NormalTok{\}}
+
+\CommentTok{// Reset dei campi e notifica al chiamante in caso di successo}
+\FunctionTok{setUsernameOrEmail}\NormalTok{(}\StringTok{""}\NormalTok{)}\OperatorTok{;}
+\FunctionTok{setPassword}\NormalTok{(}\StringTok{""}\NormalTok{)}\OperatorTok{;}
+\FunctionTok{setErrors}\NormalTok{(\{ }\DataTypeTok{usernameOrEmail}\OperatorTok{:} \StringTok{""}\OperatorTok{,} \DataTypeTok{password}\OperatorTok{:} \StringTok{""}\NormalTok{ \})}\OperatorTok{;}
+\ControlFlowTok{if}\NormalTok{ (props}\OperatorTok{.}\AttributeTok{onLoginSuccess} \OperatorTok{\&\&}\NormalTok{ data}\OperatorTok{.}\AttributeTok{success}\NormalTok{) props}\OperatorTok{.}\FunctionTok{onLoginSuccess}\NormalTok{(data}\OperatorTok{.}\AttributeTok{data}\NormalTok{)}\OperatorTok{;}
+\ControlFlowTok{return}\NormalTok{ \{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{true}\OperatorTok{,}\NormalTok{ data \}}\OperatorTok{;}
+\end{Highlighting}
+\end{Shaded}
+
+\paragraph{Handler di login (server)}\label{handler-di-login-server}
+
+Nel server (\href{backend/server.js}{server.js}) la route
+\texttt{/api/login} segue il seguente flow:
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [backend/server.js](backend/server.js\#L171{-}L260)}
+\KeywordTok{const}\NormalTok{ \{ username}\OperatorTok{,}\NormalTok{ email}\OperatorTok{,}\NormalTok{ password \} }\OperatorTok{=}\NormalTok{ req}\OperatorTok{.}\AttributeTok{body}\OperatorTok{;}
+\CommentTok{// Verifica presenza di credenziali e password e ricerca utente}
+\KeywordTok{const}\NormalTok{ user }\OperatorTok{=}\NormalTok{ email }\OperatorTok{?} \ControlFlowTok{await}\NormalTok{ db}\OperatorTok{.}\FunctionTok{getUserByEmail}\NormalTok{(email) }\OperatorTok{:} \ControlFlowTok{await}\NormalTok{ db}\OperatorTok{.}\FunctionTok{getUserByUsername}\NormalTok{(username)}\OperatorTok{;}
+\CommentTok{// Verifica password (utils verifyPassword wrapper usato nel server)}
+\KeywordTok{const}\NormalTok{ passwordMatch }\OperatorTok{=} \ControlFlowTok{await} \FunctionTok{verifyPassword}\NormalTok{(password}\OperatorTok{,}\NormalTok{ user}\OperatorTok{.}\AttributeTok{password}\NormalTok{)}\OperatorTok{;}
+\ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{passwordMatch) }\ControlFlowTok{return}\NormalTok{ res}\OperatorTok{.}\FunctionTok{status}\NormalTok{(}\DecValTok{401}\NormalTok{)}\OperatorTok{.}\FunctionTok{json}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{false}\OperatorTok{,} \DataTypeTok{error}\OperatorTok{:} \StringTok{\textquotesingle{}Credenziali non valide\textquotesingle{}}\NormalTok{ \})}\OperatorTok{;}
+
+\KeywordTok{const}\NormalTok{ sessionId }\OperatorTok{=} \FunctionTok{uuidv4}\NormalTok{()}\OperatorTok{;}
+\CommentTok{// Il token può contenere anche profile\_picture e role}
+\KeywordTok{const}\NormalTok{ token }\OperatorTok{=}\NormalTok{ cookieUtils}\OperatorTok{.}\FunctionTok{generateToken}\NormalTok{(\{}
+  \DataTypeTok{userId}\OperatorTok{:}\NormalTok{ user}\OperatorTok{.}\AttributeTok{id}\OperatorTok{,}
+  \DataTypeTok{username}\OperatorTok{:}\NormalTok{ user}\OperatorTok{.}\AttributeTok{username}\OperatorTok{,}
+  \DataTypeTok{profile\_picture}\OperatorTok{:}\NormalTok{ user}\OperatorTok{.}\AttributeTok{profile\_picture}\OperatorTok{,}
+\NormalTok{  sessionId}\OperatorTok{,}
+  \DataTypeTok{role}\OperatorTok{:} \StringTok{\textquotesingle{}user\textquotesingle{}}
+\NormalTok{\})}\OperatorTok{;}
+\ControlFlowTok{await}\NormalTok{ db}\OperatorTok{.}\FunctionTok{updateSessionToken}\NormalTok{(user}\OperatorTok{.}\AttributeTok{id}\OperatorTok{,}\NormalTok{ token)}\OperatorTok{;}
+\NormalTok{cookieUtils}\OperatorTok{.}\FunctionTok{setAuthCookie}\NormalTok{(res}\OperatorTok{,}\NormalTok{ token)}\OperatorTok{;}
+\CommentTok{// Rimuove password dall\textquotesingle{}oggetto inviato al client}
+\KeywordTok{const}\NormalTok{ \{ }\DataTypeTok{password}\OperatorTok{:}\NormalTok{ \_}\OperatorTok{,} \OperatorTok{...}\NormalTok{userWithoutPassword \} }\OperatorTok{=}\NormalTok{ user}\OperatorTok{;}
+\NormalTok{res}\OperatorTok{.}\FunctionTok{status}\NormalTok{(}\DecValTok{200}\NormalTok{)}\OperatorTok{.}\FunctionTok{json}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{true}\OperatorTok{,} \DataTypeTok{data}\OperatorTok{:}\NormalTok{ userWithoutPassword \})}\OperatorTok{;}
+\end{Highlighting}
+\end{Shaded}
+
+Osservazioni: - Il token JWT è generato con
+\texttt{cookieUtils.generateToken(...)} e salvato come session token nel
+DB (\texttt{updateSessionToken}). - Il cookie viene impostato con flag
+\texttt{httpOnly} e \texttt{secure} condizionale a
+\texttt{NODE\_ENV===\textquotesingle{}production\textquotesingle{}}.
+
+3.2 JWT: generazione e verifica (backend)
+
+File: \texttt{backend/utils/cookieUtils.js}
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [backend/utils/cookieUtils.js](backend/utils/cookieUtils.js\#L1{-}L40)}
+\KeywordTok{const}\NormalTok{ JWT\_SECRET }\OperatorTok{=} \BuiltInTok{process}\OperatorTok{.}\AttributeTok{env}\OperatorTok{.}\AttributeTok{JWT\_SECRET} \OperatorTok{||} \StringTok{\textquotesingle{}virtualdisco{-}secret{-}key\textquotesingle{}}\OperatorTok{;}
+\KeywordTok{const}\NormalTok{ JWT\_EXPIRATION }\OperatorTok{=} \BuiltInTok{process}\OperatorTok{.}\AttributeTok{env}\OperatorTok{.}\AttributeTok{JWT\_EXPIRATION} \OperatorTok{||} \StringTok{\textquotesingle{}7d\textquotesingle{}}\OperatorTok{;}
+
+\KeywordTok{function} \FunctionTok{generateToken}\NormalTok{(userData) \{}
+  \KeywordTok{const}\NormalTok{ payload }\OperatorTok{=}\NormalTok{ \{}
+    \DataTypeTok{userId}\OperatorTok{:}\NormalTok{ userData}\OperatorTok{.}\AttributeTok{userId}\OperatorTok{,}
+    \DataTypeTok{username}\OperatorTok{:}\NormalTok{ userData}\OperatorTok{.}\AttributeTok{username}\OperatorTok{,}
+    \DataTypeTok{sessionId}\OperatorTok{:}\NormalTok{ userData}\OperatorTok{.}\AttributeTok{sessionId}\OperatorTok{,}
+    \DataTypeTok{role}\OperatorTok{:}\NormalTok{ userData}\OperatorTok{.}\AttributeTok{role} \OperatorTok{||} \StringTok{\textquotesingle{}user\textquotesingle{}}\OperatorTok{,}
+    \DataTypeTok{iat}\OperatorTok{:} \BuiltInTok{Math}\OperatorTok{.}\FunctionTok{floor}\NormalTok{(}\BuiltInTok{Date}\OperatorTok{.}\FunctionTok{now}\NormalTok{() }\OperatorTok{/} \DecValTok{1000}\NormalTok{) }\CommentTok{// issued at}
+\NormalTok{  \}}\OperatorTok{;}
+  \ControlFlowTok{return}\NormalTok{ jwt}\OperatorTok{.}\FunctionTok{sign}\NormalTok{(payload}\OperatorTok{,}\NormalTok{ JWT\_SECRET}\OperatorTok{,}\NormalTok{ \{ }\DataTypeTok{expiresIn}\OperatorTok{:}\NormalTok{ JWT\_EXPIRATION \})}\OperatorTok{;}
+\NormalTok{\}}
+
+\KeywordTok{function} \FunctionTok{verifyToken}\NormalTok{(token) \{}
+  \ControlFlowTok{try}\NormalTok{ \{ }\ControlFlowTok{return}\NormalTok{ jwt}\OperatorTok{.}\FunctionTok{verify}\NormalTok{(token}\OperatorTok{,}\NormalTok{ JWT\_SECRET)}\OperatorTok{;}\NormalTok{ \} }\ControlFlowTok{catch}\NormalTok{ (e) \{ }\ControlFlowTok{return} \KeywordTok{null}\OperatorTok{;}\NormalTok{ \}}
+\NormalTok{\}}
+\end{Highlighting}
+\end{Shaded}
+
+Avvertenza di sicurezza: il valore di fallback di \texttt{JWT\_SECRET} è
+debole; in produzione usare una variabile d'ambiente forte (es.
+\texttt{openssl\ rand\ -hex\ 32}).
+
+\subsubsection{Middleware di autenticazione socket
+(server)}\label{middleware-di-autenticazione-socket-server}
+
+All'handshake di Socket.IO il server estrae il token dai
+cookie/handshake e lo verifica:
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [backend/utils/serverSocketUtils.js](backend/utils/serverSocketUtils.js\#L1{-}L40)}
+\NormalTok{io}\OperatorTok{.}\FunctionTok{use}\NormalTok{(}\KeywordTok{async}\NormalTok{ (socket}\OperatorTok{,}\NormalTok{ next) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+  \CommentTok{// Legge il token dall\textquotesingle{}handshake auth oppure dalle cookie HTTP}
+  \KeywordTok{let}\NormalTok{ token }\OperatorTok{=}\NormalTok{ socket}\OperatorTok{.}\AttributeTok{handshake}\OperatorTok{.}\AttributeTok{auth} \OperatorTok{\&\&}\NormalTok{ socket}\OperatorTok{.}\AttributeTok{handshake}\OperatorTok{.}\AttributeTok{auth}\OperatorTok{.}\AttributeTok{token}\OperatorTok{;}
+  \ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{token) \{}
+    \KeywordTok{const}\NormalTok{ cookieHeader }\OperatorTok{=}\NormalTok{ socket}\OperatorTok{.}\AttributeTok{handshake}\OperatorTok{.}\AttributeTok{headers} \OperatorTok{\&\&}\NormalTok{ socket}\OperatorTok{.}\AttributeTok{handshake}\OperatorTok{.}\AttributeTok{headers}\OperatorTok{.}\AttributeTok{cookie}\OperatorTok{;}
+    \ControlFlowTok{if}\NormalTok{ (cookieHeader) \{}
+      \KeywordTok{const}\NormalTok{ parsedCookies }\OperatorTok{=} \BuiltInTok{Object}\OperatorTok{.}\FunctionTok{fromEntries}\NormalTok{(cookieHeader}\OperatorTok{.}\FunctionTok{split}\NormalTok{(}\StringTok{\textquotesingle{};\textquotesingle{}}\NormalTok{)}\OperatorTok{.}\FunctionTok{map}\NormalTok{(c }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+        \KeywordTok{const}\NormalTok{ [name}\OperatorTok{,} \OperatorTok{...}\NormalTok{rest] }\OperatorTok{=}\NormalTok{ c}\OperatorTok{.}\FunctionTok{trim}\NormalTok{()}\OperatorTok{.}\FunctionTok{split}\NormalTok{(}\StringTok{\textquotesingle{}=\textquotesingle{}}\NormalTok{)}\OperatorTok{;}
+        \ControlFlowTok{return}\NormalTok{ [name}\OperatorTok{,} \PreprocessorTok{decodeURIComponent}\NormalTok{(rest}\OperatorTok{.}\FunctionTok{join}\NormalTok{(}\StringTok{\textquotesingle{}=\textquotesingle{}}\NormalTok{))]}\OperatorTok{;}
+\NormalTok{      \}))}\OperatorTok{;}
+      \KeywordTok{const}\NormalTok{ cookieName }\OperatorTok{=}\NormalTok{ cookieUtils}\OperatorTok{.}\AttributeTok{COOKIE\_NAME} \OperatorTok{||} \StringTok{\textquotesingle{}auth\_token\textquotesingle{}}\OperatorTok{;}
+\NormalTok{      token }\OperatorTok{=}\NormalTok{ parsedCookies[cookieName]}\OperatorTok{;}
+\NormalTok{    \}}
+\NormalTok{  \}}
+
+  \ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{token) }\ControlFlowTok{return} \FunctionTok{next}\NormalTok{(}\KeywordTok{new} \BuiltInTok{Error}\NormalTok{(}\StringTok{\textquotesingle{}Token non fornito\textquotesingle{}}\NormalTok{))}\OperatorTok{;}
+  \KeywordTok{const}\NormalTok{ decoded }\OperatorTok{=}\NormalTok{ cookieUtils}\OperatorTok{.}\FunctionTok{verifyToken}\NormalTok{(token)}\OperatorTok{;}
+  \ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{decoded) }\ControlFlowTok{return} \FunctionTok{next}\NormalTok{(}\KeywordTok{new} \BuiltInTok{Error}\NormalTok{(}\StringTok{\textquotesingle{}Token non valido\textquotesingle{}}\NormalTok{))}\OperatorTok{;}
+
+  \CommentTok{// Recupera utente completo dal DB e allega meta al socket}
+  \KeywordTok{const}\NormalTok{ user }\OperatorTok{=} \ControlFlowTok{await}\NormalTok{ db}\OperatorTok{.}\FunctionTok{getUserById}\NormalTok{(decoded}\OperatorTok{.}\AttributeTok{userId}\NormalTok{)}\OperatorTok{;}
+\NormalTok{  socket}\OperatorTok{.}\AttributeTok{userId} \OperatorTok{=}\NormalTok{ user}\OperatorTok{.}\AttributeTok{id}\OperatorTok{;}
+\NormalTok{  socket}\OperatorTok{.}\AttributeTok{username} \OperatorTok{=}\NormalTok{ user}\OperatorTok{.}\AttributeTok{username}\OperatorTok{;}
+\NormalTok{  socket}\OperatorTok{.}\AttributeTok{profile\_picture} \OperatorTok{=}\NormalTok{ user}\OperatorTok{.}\AttributeTok{profile\_picture} \OperatorTok{||} \KeywordTok{null}\OperatorTok{;}
+\NormalTok{  socket}\OperatorTok{.}\AttributeTok{firstname} \OperatorTok{=}\NormalTok{ user}\OperatorTok{.}\AttributeTok{firstname} \OperatorTok{||} \KeywordTok{null}\OperatorTok{;}
+\NormalTok{  socket}\OperatorTok{.}\AttributeTok{lastname} \OperatorTok{=}\NormalTok{ user}\OperatorTok{.}\AttributeTok{lastname} \OperatorTok{||} \KeywordTok{null}\OperatorTok{;}
+\NormalTok{  socket}\OperatorTok{.}\AttributeTok{sessionId} \OperatorTok{=}\NormalTok{ decoded}\OperatorTok{.}\AttributeTok{sessionId}\OperatorTok{;}
+  \FunctionTok{next}\NormalTok{()}\OperatorTok{;}
+\NormalTok{\})}\OperatorTok{;}
+\end{Highlighting}
+\end{Shaded}
+
+\subsubsection{Chat (flow completo)}\label{chat-flow-completo}
+
+\paragraph{Invio dal client}\label{invio-dal-client}
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [../frontend/src/utils/clientSocketUtils.js](../frontend/src/utils/clientSocketUtils.js\#L150{-}L200)}
+\ImportTok{export} \KeywordTok{const}\NormalTok{ sendChatMessage }\OperatorTok{=}\NormalTok{ (text) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+  \ControlFlowTok{return} \KeywordTok{new} \BuiltInTok{Promise}\NormalTok{((resolve}\OperatorTok{,}\NormalTok{ reject) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+    \ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{socket }\OperatorTok{||} \OperatorTok{!}\NormalTok{socket}\OperatorTok{.}\AttributeTok{connected}\NormalTok{) \{}
+      \CommentTok{// Se disconnesso, queue l\textquotesingle{}azione e la invio al reconnect}
+\NormalTok{      \_pendingActions}\OperatorTok{.}\FunctionTok{push}\NormalTok{(\{ }\DataTypeTok{type}\OperatorTok{:} \StringTok{\textquotesingle{}jam:message:send\textquotesingle{}}\OperatorTok{,} \DataTypeTok{payload}\OperatorTok{:}\NormalTok{ \{ text \}}\OperatorTok{,}\NormalTok{ resolve}\OperatorTok{,}\NormalTok{ reject \})}\OperatorTok{;}
+      \ControlFlowTok{return}\OperatorTok{;}
+\NormalTok{    \}}
+
+    \CommentTok{// Usa l\textquotesingle{}ack del server: se mancano ack risolviamo comunque (fallback)}
+\NormalTok{    socket}\OperatorTok{.}\FunctionTok{emit}\NormalTok{(}\StringTok{\textquotesingle{}jam:message:send\textquotesingle{}}\OperatorTok{,}\NormalTok{ \{ text \}}\OperatorTok{,}\NormalTok{ (response) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+      \ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{response) \{}
+        \FunctionTok{resolve}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{true}\NormalTok{ \})}\OperatorTok{;}
+        \ControlFlowTok{return}\OperatorTok{;}
+\NormalTok{      \}}
+      \ControlFlowTok{if}\NormalTok{ (response}\OperatorTok{.}\AttributeTok{success}\NormalTok{) }\FunctionTok{resolve}\NormalTok{(response)}\OperatorTok{;} \ControlFlowTok{else} \FunctionTok{reject}\NormalTok{(}\KeywordTok{new} \BuiltInTok{Error}\NormalTok{(response}\OperatorTok{.}\AttributeTok{error} \OperatorTok{||} \StringTok{\textquotesingle{}Errore invio messaggio\textquotesingle{}}\NormalTok{))}\OperatorTok{;}
+\NormalTok{    \})}\OperatorTok{;}
+\NormalTok{  \})}\OperatorTok{;}
+\NormalTok{\}}\OperatorTok{;}
+
+\OperatorTok{\textgreater{}}\NormalTok{ Nota}\OperatorTok{:}\NormalTok{ quando il socket è disconnesso le azioni critiche vengono accodate }\KeywordTok{in} \VerbatimStringTok{\textasciigrave{}\_pendingActions\textasciigrave{}} \FunctionTok{e} \VerbatimStringTok{\textasciigrave{}flushPendingActions()\textasciigrave{}}\NormalTok{ le invierà all}\StringTok{\textquotesingle{}evento \textasciigrave{}connect\textasciigrave{}. Questo mantiene l\textquotesingle{}}\NormalTok{ordine delle operazioni e migliora la robustezza }\KeywordTok{in}\NormalTok{ presenza di disconnessioni}\OperatorTok{.}
+\end{Highlighting}
+\end{Shaded}
+
+\subsubsection{Handler server}\label{handler-server}
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [backend/utils/serverSocketUtils.js](backend/utils/serverSocketUtils.js\#L452{-}L520)}
+\KeywordTok{const}\NormalTok{ handleChatMessage }\OperatorTok{=}\NormalTok{ (socket) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+  \ControlFlowTok{return} \KeywordTok{async}\NormalTok{ (data }\OperatorTok{=}\NormalTok{ \{\}}\OperatorTok{,}\NormalTok{ callback) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+    \KeywordTok{const}\NormalTok{ text }\OperatorTok{=}\NormalTok{ data }\OperatorTok{\&\&} \KeywordTok{typeof}\NormalTok{ data}\OperatorTok{.}\AttributeTok{text} \OperatorTok{===} \StringTok{\textquotesingle{}string\textquotesingle{}} \OperatorTok{?}\NormalTok{ data}\OperatorTok{.}\AttributeTok{text} \OperatorTok{:} \KeywordTok{null}\OperatorTok{;}
+    \KeywordTok{const}\NormalTok{ jamId }\OperatorTok{=}\NormalTok{ data }\OperatorTok{\&\&}\NormalTok{ data}\OperatorTok{.}\AttributeTok{jamId} \OperatorTok{?}\NormalTok{ data}\OperatorTok{.}\AttributeTok{jamId} \OperatorTok{:}\NormalTok{ socket}\OperatorTok{.}\AttributeTok{currentJamId}\OperatorTok{;}
+    \ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{text) \{ }\ControlFlowTok{if}\NormalTok{ (callback) }\FunctionTok{callback}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{false}\OperatorTok{,} \DataTypeTok{error}\OperatorTok{:} \StringTok{\textquotesingle{}Messaggio mancante\textquotesingle{}}\NormalTok{ \})}\OperatorTok{;} \ControlFlowTok{return}\OperatorTok{;}\NormalTok{ \}}
+    \ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{jamId }\OperatorTok{||} \OperatorTok{!}\NormalTok{jams}\OperatorTok{.}\FunctionTok{has}\NormalTok{(jamId)) \{ }\ControlFlowTok{if}\NormalTok{ (callback) }\FunctionTok{callback}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{false}\OperatorTok{,} \DataTypeTok{error}\OperatorTok{:} \StringTok{\textquotesingle{}Jam non trovata\textquotesingle{}}\NormalTok{ \})}\OperatorTok{;} \ControlFlowTok{return}\OperatorTok{;}\NormalTok{ \}}
+
+    \KeywordTok{const}\NormalTok{ jam }\OperatorTok{=}\NormalTok{ jams}\OperatorTok{.}\FunctionTok{get}\NormalTok{(jamId)}\OperatorTok{;}
+    \KeywordTok{const}\NormalTok{ member }\OperatorTok{=}\NormalTok{ jam}\OperatorTok{.}\AttributeTok{members}\OperatorTok{.}\FunctionTok{get}\NormalTok{(socket}\OperatorTok{.}\AttributeTok{userId}\NormalTok{)}\OperatorTok{;}
+    \ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{member) \{ }\ControlFlowTok{if}\NormalTok{ (callback) }\FunctionTok{callback}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{false}\OperatorTok{,} \DataTypeTok{error}\OperatorTok{:} \StringTok{\textquotesingle{}Non sei membro di questa jam\textquotesingle{}}\NormalTok{ \})}\OperatorTok{;} \ControlFlowTok{return}\OperatorTok{;}\NormalTok{ \}}
+
+    \CommentTok{// Persisti il messaggio in DB se la jam è persistente}
+    \KeywordTok{let}\NormalTok{ savedRecord }\OperatorTok{=} \KeywordTok{null}\OperatorTok{;}
+    \ControlFlowTok{try}\NormalTok{ \{}
+      \ControlFlowTok{if}\NormalTok{ (jam}\OperatorTok{.}\AttributeTok{db\_id}\NormalTok{) \{}
+\NormalTok{        savedRecord }\OperatorTok{=} \ControlFlowTok{await}\NormalTok{ db}\OperatorTok{.}\FunctionTok{createMessage}\NormalTok{(\{ }\DataTypeTok{jam\_id}\OperatorTok{:}\NormalTok{ jam}\OperatorTok{.}\AttributeTok{db\_id}\OperatorTok{,} \DataTypeTok{user\_id}\OperatorTok{:}\NormalTok{ socket}\OperatorTok{.}\AttributeTok{userId}\OperatorTok{,} \DataTypeTok{content}\OperatorTok{:}\NormalTok{ text}\OperatorTok{,} \DataTypeTok{message\_type}\OperatorTok{:} \StringTok{\textquotesingle{}text\textquotesingle{}}\NormalTok{ \})}\OperatorTok{;}
+\NormalTok{      \}}
+\NormalTok{    \} }\ControlFlowTok{catch}\NormalTok{ (e) \{}
+      \BuiltInTok{console}\OperatorTok{.}\FunctionTok{error}\NormalTok{(}\StringTok{\textquotesingle{}Error saving message to DB:\textquotesingle{}}\OperatorTok{,}\NormalTok{ e)}\OperatorTok{;}
+\NormalTok{    \}}
+
+    \KeywordTok{const}\NormalTok{ message }\OperatorTok{=}\NormalTok{ \{}
+      \DataTypeTok{id}\OperatorTok{:}\NormalTok{ savedRecord }\OperatorTok{\&\&}\NormalTok{ savedRecord}\OperatorTok{.}\AttributeTok{id} \OperatorTok{?}\NormalTok{ savedRecord}\OperatorTok{.}\AttributeTok{id} \OperatorTok{:} \FunctionTok{generateMessageId}\NormalTok{()}\OperatorTok{,}
+      \DataTypeTok{userId}\OperatorTok{:}\NormalTok{ socket}\OperatorTok{.}\AttributeTok{userId}\OperatorTok{,}
+      \DataTypeTok{username}\OperatorTok{:}\NormalTok{ socket}\OperatorTok{.}\AttributeTok{username}\OperatorTok{,}
+      \DataTypeTok{profile\_picture}\OperatorTok{:}\NormalTok{ socket}\OperatorTok{.}\AttributeTok{profile\_picture} \OperatorTok{||} \KeywordTok{null}\OperatorTok{,}
+\NormalTok{      text}\OperatorTok{,}
+      \DataTypeTok{role}\OperatorTok{:}\NormalTok{ member}\OperatorTok{.}\AttributeTok{role}\OperatorTok{,}
+      \DataTypeTok{timestamp}\OperatorTok{:}\NormalTok{ savedRecord }\OperatorTok{\&\&}\NormalTok{ savedRecord}\OperatorTok{.}\AttributeTok{created\_at} \OperatorTok{?}\NormalTok{ savedRecord}\OperatorTok{.}\AttributeTok{created\_at} \OperatorTok{:} \KeywordTok{new} \BuiltInTok{Date}\NormalTok{()}
+\NormalTok{    \}}\OperatorTok{;}
+
+\NormalTok{    jam}\OperatorTok{.}\AttributeTok{messages}\OperatorTok{.}\FunctionTok{push}\NormalTok{(message)}\OperatorTok{;}
+\NormalTok{    io}\OperatorTok{.}\FunctionTok{to}\NormalTok{(}\VerbatimStringTok{\textasciigrave{}jam:}\SpecialCharTok{$\{}\NormalTok{jamId}\SpecialCharTok{\}}\VerbatimStringTok{\textasciigrave{}}\NormalTok{)}\OperatorTok{.}\FunctionTok{emit}\NormalTok{(}\StringTok{\textquotesingle{}jam:message:receive\textquotesingle{}}\OperatorTok{,}\NormalTok{ message)}\OperatorTok{;}
+    \ControlFlowTok{if}\NormalTok{ (callback) }\FunctionTok{callback}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{true}\OperatorTok{,}\NormalTok{ message \})}\OperatorTok{;}
+\NormalTok{  \}}\OperatorTok{;}
+\NormalTok{\}}\OperatorTok{;}
+\end{Highlighting}
+\end{Shaded}
+
+\paragraph{Ricezione client}\label{ricezione-client}
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [../frontend/src/utils/clientSocketUtils.js](../frontend/src/utils/clientSocketUtils.js\#L120{-}L160)}
+ \ImportTok{export} \KeywordTok{const}\NormalTok{ onChatMessage }\OperatorTok{=}\NormalTok{ (callback) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+\NormalTok{   socket}\OperatorTok{.}\FunctionTok{on}\NormalTok{(}\StringTok{\textquotesingle{}jam:message:receive\textquotesingle{}}\OperatorTok{,}\NormalTok{ (message) }\KeywordTok{=\textgreater{}} \FunctionTok{callback}\NormalTok{(message))}\OperatorTok{;}
+\NormalTok{ \}}\OperatorTok{;}
+\end{Highlighting}
+\end{Shaded}
+
+\subsubsection{Player sync (algoritmo e
+chiamate)}\label{player-sync-algoritmo-e-chiamate}
+
+Il server mantiene \texttt{jam.currentTrack.startedAt} e
+\texttt{jam.playback}. Quando un client entra o segnala
+\texttt{client:ready}, il server restituisce \texttt{currentTime}
+calcolato come:
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\NormalTok{currentPlaybackTime = floor((Date.now() {-} jam.currentTrack.startedAt) / 1000)}
+\end{Highlighting}
+\end{Shaded}
+
+Il client usa questo valore per posizionare \texttt{audio.currentTime} e
+sincronizzare la riproduzione. L'endpoint socket coinvolto è
+\texttt{jam:client:ready}.
+
+\subsubsection{Queue e drag\&drop
+(snippet)}\label{queue-e-dragdrop-snippet}
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [../frontend/src/components/Queue.js](../frontend/src/components/Queue.js\#L82{-}L116)}
+\KeywordTok{const}\NormalTok{ newQueue }\OperatorTok{=}\NormalTok{ [}\OperatorTok{...}\NormalTok{queue]}\OperatorTok{;}
+\KeywordTok{const}\NormalTok{ draggedSong }\OperatorTok{=}\NormalTok{ newQueue[draggedItem]}\OperatorTok{;}
+\NormalTok{newQueue}\OperatorTok{.}\FunctionTok{splice}\NormalTok{(draggedItem}\OperatorTok{,} \DecValTok{1}\NormalTok{)}\OperatorTok{;}
+\NormalTok{newQueue}\OperatorTok{.}\FunctionTok{splice}\NormalTok{(newDropIndex}\OperatorTok{,} \DecValTok{0}\OperatorTok{,}\NormalTok{ draggedSong)}\OperatorTok{;}
+\FunctionTok{onReorder}\NormalTok{(newQueue)}\OperatorTok{;}
+\end{Highlighting}
+\end{Shaded}
+
+\subsubsection{Server-side: gestione aggiunta traccia alla
+coda}\label{server-side-gestione-aggiunta-traccia-alla-coda}
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [backend/utils/serverSocketUtils.js](backend/utils/serverSocketUtils.js\#L527{-}L620)}
+\KeywordTok{const}\NormalTok{ handleQueueAdd }\OperatorTok{=}\NormalTok{ (socket) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+  \ControlFlowTok{return} \KeywordTok{async}\NormalTok{ (data }\OperatorTok{=}\NormalTok{ \{\}}\OperatorTok{,}\NormalTok{ callback) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+    \CommentTok{// Validazioni: jamId, permessi, fileUrl}
+    \CommentTok{// Estrazione metadati con music{-}metadata (duration/title/artist/cover)}
+    \CommentTok{// Scrittura cover su disk se presente}
+    \CommentTok{// Costruzione oggetto track con id, title, artist, cover, url, filename, addedBy, addedAt, duration, duration\_sec}
+    \CommentTok{// Aggiunta alla jam.queue e notifica con \textquotesingle{}jam:queue:update\textquotesingle{}}
+    \CommentTok{// Se non esiste currentTrack, imposta la prima traccia e invia \textquotesingle{}jam:play\textquotesingle{} + \textquotesingle{}jam:playback:update\textquotesingle{}}
+\NormalTok{  \}}\OperatorTok{;}
+\NormalTok{\}}\OperatorTok{;}
+\end{Highlighting}
+\end{Shaded}
+
+\subsubsection{Upload file audio (flow)}\label{upload-file-audio-flow}
+
+Client: \texttt{Queue} richiama \texttt{/api/upload-audio} con
+\texttt{FormData} (campo \texttt{audioFile}). Server (route
+\texttt{/api/upload-audio}) salva il file con \texttt{multer} e risponde
+con un oggetto \texttt{file} contenente \texttt{url}, \texttt{filename},
+\texttt{originalname}, \texttt{size}, \texttt{mimetype} (utile per
+validazioni e UI).
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [backend/server.js](backend/server.js\#L80{-}L108)}
+\KeywordTok{const}\NormalTok{ uploadAudio }\OperatorTok{=} \FunctionTok{multer}\NormalTok{(\{}
+  \DataTypeTok{storage}\OperatorTok{:}\NormalTok{ audioStorage}\OperatorTok{,}
+  \DataTypeTok{limits}\OperatorTok{:}\NormalTok{ \{ }\DataTypeTok{fileSize}\OperatorTok{:} \DecValTok{50} \OperatorTok{*} \DecValTok{1024} \OperatorTok{*} \DecValTok{1024}\NormalTok{ \}}\OperatorTok{,} \CommentTok{// 50MB}
+  \DataTypeTok{fileFilter}\OperatorTok{:}\NormalTok{ (req}\OperatorTok{,}\NormalTok{ file}\OperatorTok{,}\NormalTok{ cb) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+    \ControlFlowTok{if}\NormalTok{ (}\SpecialStringTok{/}\SpecialCharTok{\^{}}\SpecialStringTok{audio}\SpecialCharTok{\textbackslash{}/}\SpecialStringTok{/}\OperatorTok{.}\FunctionTok{test}\NormalTok{(file}\OperatorTok{.}\AttributeTok{mimetype}\NormalTok{) }\OperatorTok{||} \SpecialStringTok{/}\SpecialCharTok{\textbackslash{}.(}\SpecialStringTok{mp3}\SpecialCharTok{|}\SpecialStringTok{m4a}\SpecialCharTok{|}\SpecialStringTok{wav}\SpecialCharTok{|}\SpecialStringTok{ogg}\SpecialCharTok{|}\SpecialStringTok{webm}\SpecialCharTok{)$}\SpecialStringTok{/i}\OperatorTok{.}\FunctionTok{test}\NormalTok{(file}\OperatorTok{.}\AttributeTok{originalname}\NormalTok{)) }\ControlFlowTok{return} \FunctionTok{cb}\NormalTok{(}\KeywordTok{null}\OperatorTok{,} \KeywordTok{true}\NormalTok{)}\OperatorTok{;}
+    \FunctionTok{cb}\NormalTok{(}\KeywordTok{new} \BuiltInTok{Error}\NormalTok{(}\StringTok{\textquotesingle{}Solo file audio consentiti\textquotesingle{}}\NormalTok{))}\OperatorTok{;}
+\NormalTok{  \}}
+\NormalTok{\})}\OperatorTok{;}
+
+\NormalTok{app}\OperatorTok{.}\FunctionTok{post}\NormalTok{(}\StringTok{\textquotesingle{}/api/upload{-}audio\textquotesingle{}}\OperatorTok{,}\NormalTok{ uploadAudio}\OperatorTok{.}\FunctionTok{single}\NormalTok{(}\StringTok{\textquotesingle{}audioFile\textquotesingle{}}\NormalTok{)}\OperatorTok{,}\NormalTok{ (req}\OperatorTok{,}\NormalTok{ res) }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
+  \ControlFlowTok{if}\NormalTok{ (req}\OperatorTok{.}\AttributeTok{file}\NormalTok{) \{}
+\NormalTok{    res}\OperatorTok{.}\FunctionTok{status}\NormalTok{(}\DecValTok{200}\NormalTok{)}\OperatorTok{.}\FunctionTok{json}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{true}\OperatorTok{,} \DataTypeTok{file}\OperatorTok{:}\NormalTok{ \{ }\DataTypeTok{filename}\OperatorTok{:}\NormalTok{ req}\OperatorTok{.}\AttributeTok{file}\OperatorTok{.}\AttributeTok{filename}\OperatorTok{,} \DataTypeTok{originalname}\OperatorTok{:}\NormalTok{ req}\OperatorTok{.}\AttributeTok{file}\OperatorTok{.}\AttributeTok{originalname}\OperatorTok{,} \DataTypeTok{size}\OperatorTok{:}\NormalTok{ req}\OperatorTok{.}\AttributeTok{file}\OperatorTok{.}\AttributeTok{size}\OperatorTok{,} \DataTypeTok{mimetype}\OperatorTok{:}\NormalTok{ req}\OperatorTok{.}\AttributeTok{file}\OperatorTok{.}\AttributeTok{mimetype}\OperatorTok{,} \DataTypeTok{url}\OperatorTok{:} \VerbatimStringTok{\textasciigrave{}/uploads/audio/}\SpecialCharTok{$\{}\NormalTok{req}\OperatorTok{.}\AttributeTok{file}\OperatorTok{.}\AttributeTok{filename}\SpecialCharTok{\}}\VerbatimStringTok{\textasciigrave{}}\NormalTok{ \} \})}\OperatorTok{;}
+\NormalTok{  \} }\ControlFlowTok{else}\NormalTok{ \{}
+\NormalTok{    res}\OperatorTok{.}\FunctionTok{status}\NormalTok{(}\DecValTok{400}\NormalTok{)}\OperatorTok{.}\FunctionTok{json}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{false}\OperatorTok{,} \DataTypeTok{error}\OperatorTok{:} \StringTok{\textquotesingle{}Nessun file ricevuto\textquotesingle{}}\NormalTok{ \})}\OperatorTok{;}
+\NormalTok{  \}}
+\NormalTok{\})}\OperatorTok{;}
+\end{Highlighting}
+\end{Shaded}
+
+\subsubsection{\texorpdfstring{Esempio: verifica sessione
+\texttt{/api/me}}{Esempio: verifica sessione /api/me}}\label{esempio-verifica-sessione-apime}
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// [backend/server.js](backend/server.js\#L360{-}L404)}
+\KeywordTok{const}\NormalTok{ token }\OperatorTok{=}\NormalTok{ cookieUtils}\OperatorTok{.}\FunctionTok{getTokenFromCookie}\NormalTok{(req)}\OperatorTok{;}
+\ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{token) }\ControlFlowTok{return}\NormalTok{ res}\OperatorTok{.}\FunctionTok{status}\NormalTok{(}\DecValTok{401}\NormalTok{)}\OperatorTok{.}\FunctionTok{json}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{false}\OperatorTok{,} \DataTypeTok{error}\OperatorTok{:} \StringTok{\textquotesingle{}Non autenticato\textquotesingle{}}\NormalTok{ \})}\OperatorTok{;}
+\KeywordTok{const}\NormalTok{ decoded }\OperatorTok{=}\NormalTok{ cookieUtils}\OperatorTok{.}\FunctionTok{verifyToken}\NormalTok{(token)}\OperatorTok{;}
+\ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{decoded) \{}
+\NormalTok{  cookieUtils}\OperatorTok{.}\FunctionTok{clearAuthCookie}\NormalTok{(res)}\OperatorTok{;}
+  \ControlFlowTok{return}\NormalTok{ res}\OperatorTok{.}\FunctionTok{status}\NormalTok{(}\DecValTok{401}\NormalTok{)}\OperatorTok{.}\FunctionTok{json}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{false}\OperatorTok{,} \DataTypeTok{error}\OperatorTok{:} \StringTok{\textquotesingle{}Token scaduto o non valido\textquotesingle{}}\NormalTok{ \})}\OperatorTok{;}
+\NormalTok{\}}
+\KeywordTok{const}\NormalTok{ user }\OperatorTok{=} \ControlFlowTok{await}\NormalTok{ db}\OperatorTok{.}\FunctionTok{getUserById}\NormalTok{(decoded}\OperatorTok{.}\AttributeTok{userId}\NormalTok{)}\OperatorTok{;}
+\ControlFlowTok{if}\NormalTok{ (}\OperatorTok{!}\NormalTok{user) \{}
+\NormalTok{  cookieUtils}\OperatorTok{.}\FunctionTok{clearAuthCookie}\NormalTok{(res)}\OperatorTok{;}
+  \ControlFlowTok{return}\NormalTok{ res}\OperatorTok{.}\FunctionTok{status}\NormalTok{(}\DecValTok{401}\NormalTok{)}\OperatorTok{.}\FunctionTok{json}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{false}\OperatorTok{,} \DataTypeTok{error}\OperatorTok{:} \StringTok{\textquotesingle{}Utente non trovato\textquotesingle{}}\NormalTok{ \})}\OperatorTok{;}
+\NormalTok{\}}
+\NormalTok{res}\OperatorTok{.}\FunctionTok{status}\NormalTok{(}\DecValTok{200}\NormalTok{)}\OperatorTok{.}\FunctionTok{json}\NormalTok{(\{ }\DataTypeTok{success}\OperatorTok{:} \KeywordTok{true}\OperatorTok{,} \DataTypeTok{data}\OperatorTok{:}\NormalTok{ user \})}\OperatorTok{;}
+\end{Highlighting}
+\end{Shaded}
+
+\subsubsection{VoiceOver \& Janus
+(voice-over)}\label{voiceover-janus-voice-over}
+
+Questa sezione documenta l'integrazione della funzionalità
+``voice-over'' basata su Janus Gateway e il componente React
+\texttt{VoiceOver}.
+
+\begin{itemize}
+\tightlist
+\item
+  File principali:
+
+  \begin{itemize}
+  \tightlist
+  \item
+    \texttt{../frontend/src/components/VoiceOver.js} --- implementa la
+    logica Janus: \texttt{Janus.init()}, creazione della sessione,
+    attach del plugin \texttt{janus.plugin.audiobridge}, gestione degli
+    eventi \texttt{onmessage} e \texttt{onremotestream}, e la gestione
+    dell'offerta WebRTC (\texttt{createOffer}) sia per host che per
+    listener.
+  \item
+    \texttt{../frontend/src/components/Jam.js} --- monta il
+    \texttt{VoiceOver} in modalità lazy (solo quando l'host decide di
+    parlare), espone un riferimento (\texttt{ref}) per esporre
+    \texttt{toggle()} / \texttt{isEnabled()} via
+    \texttt{useImperativeHandle}, e gestisce lo stato UI del microfono
+    (toggle) in modo ottimistico.
+  \end{itemize}
+\item
+  Comportamento chiave:
+
+  \begin{itemize}
+  \tightlist
+  \item
+    Host vs Listener: l'host entra nella stanza con
+    \texttt{muted:\ true} per stabilire la PeerConnection senza
+    trasmettere audio immediatamente; quando vuole parlare il client
+    invia un \texttt{configure} al plugin per togliere il \texttt{muted}
+    server-side.
+  \item
+    Stabilità della connessione: il componente chiede il permesso al
+    microfono (\texttt{getUserMedia}) solo quando necessario (host) e
+    mantiene lo stream locale per la durata della sessione; lo stream
+    remoto ricevuto viene assegnato a un elemento
+    \texttt{\textless{}audio\textgreater{}} che riproduce il parlato con
+    \texttt{autoPlay}.
+  \item
+    Segnali SDP/JSEP: il componente gestisce l'offer/answer tramite
+    \texttt{handleRemoteJsep} sui messaggi di Janus e invia
+    \texttt{jsep} nelle chiamate \texttt{join}/\texttt{createOffer}.
+  \item
+    UX e performance: il componente è memorizzato con
+    \texttt{React.memo} per evitare re-render non necessari (viene
+    rimosso/creato solo quando cambiano \texttt{roomId}, \texttt{role} o
+    \texttt{janusServer}), e Jam monta il componente pigramente per non
+    inizializzare Janus su tutti i client.
+  \end{itemize}
+\item
+  Note pratiche per il testing locale:
+
+  \begin{itemize}
+  \tightlist
+  \item
+    La variabile \texttt{JANUS\_SERVER} nel file \texttt{VoiceOver.js}
+    punta a \texttt{http://localhost:8088/janus} per setup locale; il
+    repository contiene istruzioni nel \texttt{README.md} per eseguire
+    Janus in Docker (porta WebSocket, range RTP, ecc.).
+  \end{itemize}
+\item
+  Riferimenti rapidi (snippet):
+
+  \begin{itemize}
+  \tightlist
+  \item
+    Creazione stanza / join mutato (host): in \texttt{VoiceOver.js}
+    viene inviata una \texttt{create} e poi una \texttt{join} con
+    \texttt{\{\ muted:\ true\ \}} per evitare di trasmettere
+    immediatamente.
+  \item
+    Toggle microfono (host): il metodo \texttt{toggle()} invoca
+    \texttt{pluginRef.current.send(\{\ message:\ \{\ request:\ \textquotesingle{}configure\textquotesingle{},\ muted:\ \textless{}boolean\textgreater{}\ \}\ \})}
+    per via server-side.
+  \end{itemize}
+\end{itemize}
+
+Questa integrazione consente di avere una traccia voce a bassa latenza
+separata dalla riproduzione musicale sincronizzata, migliorando
+l'esperienza di moderazione e comunicazione durante la jam.
+
+\subsubsection{\texorpdfstring{Coda eventi client:
+\texttt{\_pendingActions} e
+\texttt{flushPendingActions()}}{Coda eventi client: \_pendingActions e flushPendingActions()}}\label{coda-eventi-client-_pendingactions-e-flushpendingactions}
+
+Per migliorare la robustezza e la sincronizzazione, il client mantiene
+una coda locale di azioni pendenti (\texttt{\_pendingActions})
+implementata in \texttt{../frontend/src/utils/clientSocketUtils.js}.
+
+\begin{itemize}
+\item
+  Struttura: ogni voce è un oggetto \{ type, payload, resolve, reject \}
+  dove \texttt{type} è il nome logico dell'azione (es.
+  \texttt{jam:queue:add}, \texttt{jam:message:send}), \texttt{payload}
+  contiene i parametri da inviare al server, e
+  \texttt{resolve}/\texttt{reject} sono callback delle promesse create
+  dal chiamante.
+\item
+  Comportamento: quando il socket non è connesso, operazioni critiche
+  (aggiunta/rimozione/riordino della coda, invio messaggi) vengono
+  accodate invece di fallire immediatamente. Al successivo evento
+  \texttt{connect}, il client esegue \texttt{flushPendingActions()}, che
+  invia ogni azione in ordine con un \texttt{socket.emit} e usa l'ack
+  del server per chiamare \texttt{resolve(resp)} o
+  \texttt{reject(error)}.
+\item
+  Vantaggi:
+
+  \begin{itemize}
+  \tightlist
+  \item
+    Ordine preservato: le azioni vengono inviate nell'ordine originario,
+    evitando riassegnazioni di priorità involontarie al reconnect.
+  \item
+    Affidabilità: l'uso degli ack consente al client di sapere se
+    un'azione è stata effettivamente processata dal server o se deve
+    riprovare o notificare l'utente.
+  \item
+    UX coerente: combinato con aggiornamenti UI ottimistici (es.
+    aggiornamento locale della coda prima dell'ack), questo approccio
+    mantiene l'interazione fluida anche durante intermittenze di
+    connettività.
+  \end{itemize}
+\item
+  Eventi coperti: la coda è usata per \texttt{jam:queue:add},
+  \texttt{jam:queue:remove}, \texttt{jam:queue:reorder},
+  \texttt{jam:message:send} (vedi le chiamate a
+  \texttt{\_pendingActions.push(...)}) ma il pattern è facilmente
+  estendibile.
+\item
+  Note implementative:
+
+  \begin{itemize}
+  \tightlist
+  \item
+    \texttt{flushPendingActions()} controlla \texttt{socket.connected} e
+    usa loop FIFO per processare la coda, gestendo correttamente
+    eventuali eccezioni e chiamando \texttt{action.reject(e)} quando
+    necessario.
+  \item
+    \texttt{initializeSocket()} richiama \texttt{flushPendingActions()}
+    nel callback
+    \texttt{socket.on(\textquotesingle{}connect\textquotesingle{})} per
+    assicurare che le azioni accumulate siano inviate appena possibile.
+  \end{itemize}
+\end{itemize}
+
+Snippet rilevante (semplificato):
+
+\begin{Shaded}
+\begin{Highlighting}[]
+\CommentTok{// push in caso di disconnessione}
+\NormalTok{\_pendingActions}\OperatorTok{.}\FunctionTok{push}\NormalTok{(\{ }\DataTypeTok{type}\OperatorTok{:} \StringTok{\textquotesingle{}jam:message:send\textquotesingle{}}\OperatorTok{,} \DataTypeTok{payload}\OperatorTok{:}\NormalTok{ \{ text \}}\OperatorTok{,}\NormalTok{ resolve}\OperatorTok{,}\NormalTok{ reject \})}\OperatorTok{;}
+
+\CommentTok{// al connect}
+\NormalTok{socket}\OperatorTok{.}\FunctionTok{on}\NormalTok{(}\StringTok{\textquotesingle{}connect\textquotesingle{}}\OperatorTok{,}\NormalTok{ () }\KeywordTok{=\textgreater{}}\NormalTok{ \{ }\FunctionTok{flushPendingActions}\NormalTok{()}\OperatorTok{;}\NormalTok{ \})}\OperatorTok{;}
+
+\CommentTok{// flushPendingActions invia e usa l\textquotesingle{}ack per risolvere/rettificare}
+\NormalTok{socket}\OperatorTok{.}\FunctionTok{emit}\NormalTok{(}\StringTok{\textquotesingle{}jam:message:send\textquotesingle{}}\OperatorTok{,}\NormalTok{ action}\OperatorTok{.}\AttributeTok{payload}\OperatorTok{,}\NormalTok{ (resp) }\KeywordTok{=\textgreater{}}\NormalTok{ \{ }\ControlFlowTok{if}\NormalTok{ (resp }\OperatorTok{\&\&}\NormalTok{ resp}\OperatorTok{.}\AttributeTok{success}\NormalTok{) action}\OperatorTok{.}\FunctionTok{resolve}\NormalTok{(resp)}\OperatorTok{;} \ControlFlowTok{else}\NormalTok{ action}\OperatorTok{.}\FunctionTok{reject}\NormalTok{(}\KeywordTok{new} \BuiltInTok{Error}\NormalTok{(resp }\OperatorTok{\&\&}\NormalTok{ resp}\OperatorTok{.}\AttributeTok{error}\NormalTok{))}\OperatorTok{;}\NormalTok{ \})}\OperatorTok{;}
+\end{Highlighting}
+\end{Shaded}
+
+Questo pattern è centrale per garantire che le modifiche alla coda e i
+messaggi della chat siano applicati in modo coerente e affidabile anche
+in presenza di disconnessioni intermittenti, e contribuisce
+significativamente alla qualità della sincronizzazione tra client e
+server. ---
+
+\subsection{Sicurezza, configurazioni e warning
+build}\label{sicurezza-configurazioni-e-warning-build}
+
+\subsubsection{Configurazioni sensibili}\label{configurazioni-sensibili}
+
+\begin{itemize}
+\tightlist
+\item
+  \texttt{JWT\_SECRET}: definito in
+  \texttt{backend/utils/cookieUtils.js} come
+  \texttt{process.env.JWT\_SECRET\ \textbar{}\textbar{}\ \textquotesingle{}virtualdisco-secret-key\textquotesingle{}}.
+  Raccomandazione: impostare una variabile d'ambiente sicura in
+  produzione (es. \texttt{openssl\ rand\ -hex\ 32}).
+\item
+  \texttt{COOKIE\_NAME}: \texttt{auth\_token} per default; cookie
+  impostato con \texttt{httpOnly:\ true}, \texttt{secure} condizionale.
+\item
+  \texttt{NODE\_ENV}: in sviluppo alcuni flag (cookie secure, log) sono
+  disabilitati; in produzione abilitare HTTPS.
+\end{itemize}
+
+\subsubsection{Warnings dalla build
+(ESLint)}\label{warnings-dalla-build-eslint}
+
+Warning rilevati durante la build (output di \texttt{npm\ run\ build}):
+
+\begin{itemize}
+\tightlist
+\item
+  \texttt{src/components/Dashboard.js}: escape character inutile
+  \texttt{\textbackslash{}{[}} alle linee indicate.
+\item
+  \texttt{src/components/FormWrapper.js}: \texttt{anchor-is-valid} per
+  un \texttt{\textless{}a\textgreater{}} senza href valido
+  (accessibility).
+\item
+  \texttt{src/components/Jam.js} e \texttt{Player.js}:
+  \texttt{react-hooks/exhaustive-deps} missing dependencies in
+  \texttt{useEffect} hooks.
+\end{itemize}
+
+Suggerimenti: correggere gli hook dependencies, rimuovere escape non
+necessari e migliorare accessibilità (usare \texttt{button} in place di
+\texttt{\textless{}a\textgreater{}} se non è un link).
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsection{Design decisions e note di
+progetto}\label{design-decisions-e-note-di-progetto}
+
+\subsubsection{DASH vs HTML5 Audio}\label{dash-vs-html5-audio}
+
+Decisione: evitare DASH + transcoding server-side (ffmpeg) per
+semplificare l'architettura; si è scelto di servire file statici e
+sincronizzare i client via timestamp. Questo riduce costi CPU server e
+complessità di streaming.
+
+\subsubsection{Persistenza chat}\label{persistenza-chat}
+
+Salvataggio messaggi in DB prima di emettere riduce rischio di perdita
+dati su crash.
+
+\subsubsection{Context management lato
+socket}\label{context-management-lato-socket}
+
+Il server mantiene contesto (es. \texttt{socket.currentJamId}) per
+rendere le emissioni lato client più semplici e ridurre la superficie di
+errore.
+
+\subsection{Conclusioni}\label{conclusioni}
+
+In questa tesina è stato presentato Virtual Disco, un prototipo di
+applicazione web real-time che consente a più utenti di ascoltare musica
+in sincronia e di comunicare tramite chat persistente. Il progetto
+integra una SPA React con un backend Node.js/Express, utilizza Socket.IO
+per gli eventi real-time e MySQL per la persistenza dei dati; le scelte
+implementative privilegiano semplicità ed osservabilità per l'ambiente
+di sviluppo.
+
+Dal punto di vista tecnico, la sincronizzazione audio si basa su
+timestamp condivisi (campo \texttt{startedAt}) con logica di
+posizionamento del player lato client; questo approccio evita la
+complessità del transcoding e di sistemi segmentati, pur richiedendo
+strategie di compensazione della latenza per aumentare la precisione.
+
+Sono emersi limiti e aree di miglioramento: la configurazione corrente è
+orientata al testing locale (HTTP, fallback per il secret JWT, token a
+lunga scadenza), la sincronizzazione può beneficiare di compensazione
+RTT e misurazione continua della qualità, e mancano estesi test
+automatici e meccanismi di scalabilità pronti per carichi elevati.
+
+\subsection{Lavori futuri
+raccomandati:}\label{lavori-futuri-raccomandati}
+
+\begin{itemize}
+\tightlist
+\item
+  Migliorare la sincronizzazione (compensazione RTT, ri-sincronizzazione
+  periodica e metriche di latenza).
+\item
+  Implementare gestione robusta dell'host (promozione automatica e
+  tolleranza ai fallimenti).
+\item
+  Aggiungere notifiche, migliorare accessibilità e correggere i warning
+  rilevati da ESLint.
+\item
+  Rafforzare la sicurezza per la produzione (HTTPS, gestione sicura dei
+  segreti, refresh token) e introdurre CI/CD e test automatizzati.
+\item
+  Valutare soluzioni di streaming e ottimizzazioni per la gestione di
+  grandi volumi di utenti e dati multimediali.
+\end{itemize}
+
+In chiusura, Virtual Disco rappresenta un valido esercizio didattico
+sulle tecnologie web real-time: mette in pratica aspetti architetturali,
+di sincronizzazione e di gestione degli eventi in tempo reale, fornendo
+una solida base su cui effettuare evoluzioni mirate verso una
+piattaforma più robusta e scalabile.

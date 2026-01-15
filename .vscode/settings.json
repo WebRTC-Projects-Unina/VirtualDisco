@@ -1,0 +1,16 @@
+{
+  "terminal.integrated.profiles.windows": {
+    "React build": {
+      "path": "pwsh.exe",
+      "icon": "zap",
+      "color": "terminal.ansiCyan",
+      "args": []
+    },
+    "NodeJS backend": {
+      "path": "pwsh.exe", // o "powershell.exe" o "cmd.exe"
+      "icon": "server-process",
+      "color": "terminal.ansiGreen",
+      "args": []
+    }
+  }
+}
